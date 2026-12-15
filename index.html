@@ -4530,6 +4530,20 @@ function cloudKeepConflictCopy(name, data) {
   cloudSync.conflictData[name] = data;
 }
 
+// Is this sheet or activity block absent from the index currently in the cloud? Read directly so the
+// index's own tracked revision is left alone. Any doubt (offline, odd layout) counts as "not an orphan".
+async function cloudPartIsOrphan(name) {
+  try {
+    const snap = await cloudRef('main').get();
+    const idx = snap.exists ? snap.data() : null;
+    if (!idx || idx.layout !== 2) return false;
+    const m = /^menu_(\d+)$/.exec(name);
+    if (m) return parseInt(m[1], 10) >= (idx.menuChunks || 0);
+    if (/^sheet_/.test(name)) return !(idx.sheetIds || []).some(id => sheetDocName(id) === name);
+  } catch (e) { /* can't check: stay safe */ }
+  return false;
+}
+
 async function cloudFlush(name) {
   if (cloudSync.splitBroken && (name === 'main' || cloudIsPart(name))) return;   // stored pieces are missing: don't write anything on top
   if (cloudSync.conflict[name]) return;                       // paused until reload
@@ -4561,7 +4575,11 @@ async function cloudFlush(name) {
       // Resume only if this device has a full copy AND nobody else has saved since it last synced
       // (A split-out part that doesn't exist in the cloud yet has nothing to overwrite, so it may be created.)
       const nothingThere = cloudIsPart(name) && !r.exists;
-      if (!nothingThere && !(canResume && base !== null && cloudSync.rev[name] === base)) {
+      // A leftover part the cloud index no longer lists (e.g. menu_5 from a time the menu had over
+      // 1,500 activities) belongs to nobody: reuse it at the revision just read. The index write
+      // that follows is still revision-checked, so a genuine clash with another device is still caught.
+      const orphan = cloudIsPart(name) && r.exists && await cloudPartIsOrphan(name);
+      if (!nothingThere && !orphan && !(canResume && base !== null && cloudSync.rev[name] === base)) {
         cloudSync.conflict[name] = true;
         cloudKeepConflictCopy(name, cloudSync.getters[name]());
         return;
